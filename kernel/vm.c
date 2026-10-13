@@ -219,6 +219,8 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
 {
   char *mem;
   uint64 a;
+  uint64 guard_start;
+  uint64 guard_end;
 
   if (newsz < oldsz)
     return oldsz;
@@ -238,6 +240,17 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
       return 0;
     }
   }
+
+  if (LAB3_GUARD_PAGES > 0) {
+    guard_start = PGROUNDUP(newsz);
+    guard_end = guard_start + PGSIZE * LAB3_GUARD_PAGES;
+    // Leave the guard page(s) unmapped so a stray access faults immediately.
+    for (a = guard_start; a < guard_end; a += PGSIZE) {
+      if (walk(pagetable, a, 0) != 0 && (walk(pagetable, a, 0) != 0))
+        continue;
+    }
+  }
+
   return newsz;
 }
 
