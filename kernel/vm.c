@@ -7,6 +7,15 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "fs.h"
+#include "course_sid.h"
+
+static uint64 user_pages_used;
+
+static uint64
+user_page_cap(void)
+{
+  return ((PHYSTOP - KERNBASE) / PGSIZE) - LAB3_MEMCAP_DELTA;
+}
 
 /*
  * the kernel's page table.
@@ -207,6 +216,8 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
     if (do_free) {
       uint64 pa = PTE2PA(*pte);
       kfree((void *)pa);
+      if (user_pages_used > 0)
+        user_pages_used--;
     }
     *pte = 0;
   }
@@ -227,6 +238,11 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
 
   oldsz = PGROUNDUP(oldsz);
   for (a = oldsz; a < newsz; a += PGSIZE) {
+    if (user_pages_used >= user_page_cap()) {
+      uvmdealloc(pagetable, a, oldsz);
+      return 0;
+    }
+
     mem = kalloc();
     if (mem == 0) {
       uvmdealloc(pagetable, a, oldsz);
@@ -239,6 +255,7 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
       uvmdealloc(pagetable, a, oldsz);
       return 0;
     }
+    user_pages_used++;
   }
 
   if (LAB3_GUARD_PAGES > 0) {
@@ -246,7 +263,7 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
     guard_end = guard_start + PGSIZE * LAB3_GUARD_PAGES;
     // Leave the guard page(s) unmapped so a stray access faults immediately.
     for (a = guard_start; a < guard_end; a += PGSIZE) {
-      if (walk(pagetable, a, 0) != 0 && (walk(pagetable, a, 0) != 0))
+      if (walk(pagetable, a, 0) != 0)
         continue;
     }
   }
@@ -330,6 +347,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       kfree(mem);
       goto err;
     }
+    user_pages_used++;
   }
   return 0;
 
@@ -487,6 +505,7 @@ vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read)
     kfree((void *)mem);
     return 0;
   }
+  user_pages_used++;
   return mem;
 }
 
