@@ -8,30 +8,73 @@
 #include "spinlock.h"
 #include "riscv.h"
 #include "defs.h"
+#include "course_sid.h"
 
 void freerange(void *pa_start, void *pa_end);
 
 extern char end[]; // first address after kernel.
                    // defined by kernel.ld.
 
-struct run {
+struct run
+{
   struct run *next;
 };
 
-struct {
+struct
+{
   struct spinlock lock;
   struct run *freelist;
 } kmem;
 
-void
-kinit()
+static struct run *
+select_free_page(void)
+{
+  struct run *cur;
+  struct run *best;
+  int count;
+  int i;
+
+  cur = kmem.freelist;
+  if (cur == 0)
+    return 0;
+
+  if (LAB3_ALLOC_ORDER == 0)
+    return kmem.freelist;
+
+  if (LAB3_ALLOC_ORDER == 1) {
+    best = kmem.freelist;
+    while (cur->next) {
+      cur = cur->next;
+      best = cur;
+    }
+    return best;
+  }
+
+  // middle-point first: choose the node nearest the midpoint of the free list.
+  count = 0;
+  for (cur = kmem.freelist; cur; cur = cur->next)
+    count++;
+
+  i = count / 2;
+  cur = kmem.freelist;
+  while (i > 0 && cur) {
+    cur = cur->next;
+    i--;
+  }
+  if (!cur)
+    return 0;
+
+  best = cur;
+  return best;
+}
+
+void kinit()
 {
   initlock(&kmem.lock, "kmem");
   freerange(end, (void *)PHYSTOP);
 }
 
-void
-freerange(void *pa_start, void *pa_end)
+void freerange(void *pa_start, void *pa_end)
 {
   char *p;
   p = (char *)PGROUNDUP((uint64)pa_start);
@@ -43,8 +86,7 @@ freerange(void *pa_start, void *pa_end)
 // which normally should have been returned by a
 // call to kalloc().  (The exception is when
 // initializing the allocator; see kinit above.)
-void
-kfree(void *pa)
+void kfree(void *pa)
 {
   struct run *r;
 
@@ -69,11 +111,23 @@ void *
 kalloc(void)
 {
   struct run *r;
+  struct run *prev;
 
   acquire(&kmem.lock);
-  r = kmem.freelist;
-  if (r)
-    kmem.freelist = r->next;
+  r = select_free_page();
+  if (r) {
+    prev = 0;
+    for (struct run *cur = kmem.freelist; cur; cur = cur->next) {
+      if (cur == r) {
+        if (prev)
+          prev->next = cur->next;
+        else
+          kmem.freelist = cur->next;
+        break;
+      }
+      prev = cur;
+    }
+  }
   release(&kmem.lock);
 
   if (r)
