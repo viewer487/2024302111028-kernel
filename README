@@ -1,6 +1,4 @@
 lab1 初始代码骨架(自动生成)
-
-
 ======================
 你所拥有的文件: kernel/kernel.ld(lab1 注释版)、kernel/riscv.h(底层硬件宏定义，完整)、
                Makefile、kernel/course_sid.h(个性化参数文件，请勿修改)。
