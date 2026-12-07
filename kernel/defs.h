@@ -60,6 +60,10 @@ void            ireclaim(int);
 void*           kalloc(void);
 void            kfree(void *);
 void            kinit(void);
+int             kderef(void *);
+void            kref_inc(void *);
+int             kref_get(void *);
+uint64          kshared_pages(void);
 
 // log.c
 void            initlog(int, struct superblock*);
@@ -100,6 +104,9 @@ void            userinit(void);
 int             kwait(uint64);
 void            wakeup(void*);
 void            yield(void);
+int             highest_runnable_prio(void);
+int             sched_should_yield(struct proc *);
+int             kschedstat(int, uint64, uint64);
 int             either_copyout(int user_dst, uint64 dst, void *src, uint64 len);
 int             either_copyin(void *dst, int user_src, uint64 src, uint64 len);
 void            procdump(void);
@@ -170,6 +177,9 @@ int             copyin(pagetable_t, uint64, char *, uint64, uint64);
 int             copyinstr(pagetable_t, uint64, char *, uint64, uint64);
 int             ismapped(pagetable_t, uint64);
 uint64          vmfault(pagetable_t, uint64, uint64, int);
+int             uvmcow(pagetable_t, uint64);
+uint64          cow_pmc(int);
+void            dump_pagetable(pagetable_t);
 
 // plic.c
 void            plicinit(void);

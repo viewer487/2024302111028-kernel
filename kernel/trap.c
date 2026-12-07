@@ -38,6 +38,7 @@ uint64
 usertrap(void)
 {
   int which_dev = 0;
+  int cow = 1;
 
   if ((r_sstatus() & SSTATUS_SPP) != 0)
     panic("usertrap: not from user mode");
@@ -68,6 +69,14 @@ usertrap(void)
     syscall();
   } else if ((which_dev = devintr()) != 0) {
     // ok
+  } else if (r_scause() == 15 &&
+             (cow = uvmcow(p->pagetable, r_stval())) != 1) {
+    // store to a copy-on-write page (lab5)
+    if (cow < 0) {
+      printk("usertrap(): cow fault failed pid=%d stval=0x%lx\n", p->pid,
+             r_stval());
+      setkilled(p);
+    }
   } else if ((r_scause() == 15 || r_scause() == 13) &&
              vmfault(p->pagetable, p->sz, r_stval(),
                      (r_scause() == 13) ? 1 : 0) != 0) {
@@ -78,11 +87,18 @@ usertrap(void)
     setkilled(p);
   }
 
+  // lab4 schedstat: only timer ticks taken from user mode count.
+  if (which_dev == 2) {
+    p->cpu_ticks++;
+    p->last_slice_ticks++;
+  }
+
   if (killed(p))
     kexit(-1);
 
-  // give up the CPU if this is a timer interrupt.
-  if (which_dev == 2)
+  // give up the CPU at a timer interrupt when the LAB2_TICK slice is
+  // used up or a higher-priority process is runnable (lab4 policy 8).
+  if (which_dev == 2 && sched_should_yield(p))
     yield();
 
   prepare_return();
@@ -153,8 +169,9 @@ kerneltrap()
     panic("kerneltrap");
   }
 
-  // give up the CPU if this is a timer interrupt.
-  if (which_dev == 2 && myproc() != 0)
+  // give up the CPU if this is a timer interrupt and the running
+  // process' slice is over or it has been outranked.
+  if (which_dev == 2 && myproc() != 0 && sched_should_yield(myproc()))
     yield();
 
   // the yield() may have caused some traps to occur,
@@ -173,11 +190,12 @@ clockintr()
     release(&tickslock);
   }
 
+  // charge the running process one tick of its time slice; the actual
+  // yield happens in usertrap()/kerneltrap() (sched_should_yield), after
+  // the next timer interrupt has been armed below.
   struct proc *p = myproc();
-  if(p){
-    if (p->ticks_left < 0 ) panic("ticks_left < 0");
-    if (--p->ticks_left == 0) yield();
-  }
+  if (p && p->ticks_left > 0)
+    p->ticks_left--;
 
   // ask for the next timer interrupt. this also clears
   // the interrupt request. 1000000 is about a tenth

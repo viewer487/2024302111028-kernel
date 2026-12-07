@@ -98,6 +98,58 @@ sys_kill(void)
   return kkill(pid);
 }
 
+// lab4: int schedstat(int pid, int *cpu_ticks, int *last_slice_ticks)
+uint64
+sys_schedstat(void)
+{
+  int pid;
+  uint64 ucpu, uslice;
+
+  argint(0, &pid);
+  argaddr(1, &ucpu);
+  argaddr(2, &uslice);
+  return kschedstat(pid, ucpu, uslice);
+}
+
+// lab4: unsigned long time_rdtime(void) -- raw time CSR, not ticks.
+uint64
+sys_time_rdtime(void)
+{
+  return r_time();
+}
+
+// lab4: int setickets(int tickets)
+// Policy 8 has no lottery: the value is recorded and also selects the
+// static priority level (see TICKETS2PRIO in proc.h).
+uint64
+sys_setickets(void)
+{
+  int n;
+  struct proc *p = myproc();
+
+  argint(0, &n);
+  if (n < 1)
+    return -1;
+  acquire(&p->lock);
+  p->tickets = n;
+  p->priority = TICKETS2PRIO(n);
+  release(&p->lock);
+  // a lowered priority takes effect right away.
+  if (highest_runnable_prio() > p->priority)
+    yield();
+  return 0;
+}
+
+// lab5: unsigned long long pmc(int which)
+uint64
+sys_pmc(void)
+{
+  int which;
+
+  argint(0, &which);
+  return cow_pmc(which);
+}
+
 // return how many clock tick interrupts have occurred
 // since start.
 uint64

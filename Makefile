@@ -99,6 +99,17 @@ tags: $(OBJS)
 
 ULIB = $U/ulib.o $U/usys.o $U/printf.o $U/umalloc.o
 
+# lab4: user/common.c (course test framework) is linked into every user
+# program when it exists.
+ifneq ($(wildcard $U/common.c),)
+ULIB += $U/common.o
+endif
+
+# lab4: stride_test derives its tickets from the student id.
+$U/stride_test.o: CFLAGS += -DSID=2024302111028UL
+# lab5: course test file declares an unused static; it must not be edited.
+$U/cowpair.o: CFLAGS += -Wno-unused-variable
+
 _%: %.o $(ULIB) $U/user.ld
 	$(LD) $(LDFLAGS) -T $U/user.ld -o $@ $< $(ULIB)
 	$(OBJDUMP) -S $@ > $*.asm
@@ -116,7 +127,7 @@ $U/_forktest: $U/forktest.o $(ULIB)
 	$(LD) $(LDFLAGS) -N -e main -Ttext 0 -o $U/_forktest $U/forktest.o $U/ulib.o $U/usys.o
 	$(OBJDUMP) -S $U/_forktest > $U/forktest.asm
 
-mkfs/mkfs: mkfs/mkfs.c $K/fs.h $K/param.h
+mkfs/mkfs: mkfs/mkfs.c $K/fs.h $K/param.h $K/course_sid.h
 	gcc -Wno-unknown-attributes -I. -o mkfs/mkfs mkfs/mkfs.c
 
 # Prevent deletion of intermediate files, e.g. cat.o, after first build, so
@@ -146,6 +157,13 @@ UPROGS=\
 	$U/_forphan\
 	$U/_dorphan\
 	$U/_sync\
+	$U/_hi\
+
+# lab4 (gifts/Makefile.upgrade: UPROGS += bench lottery_test stride_test)
+UPROGS += $U/_bench $U/_lottery_test $U/_stride_test $U/_prio_test
+# lab5 (gifts/Makefile.upgrade: UPROGS += zerocopy cowpair echo; echo is
+# already listed above)
+UPROGS += $U/_zerocopy $U/_cowpair
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)

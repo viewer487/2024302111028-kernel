@@ -125,6 +125,11 @@ found:
   p->pid = allocpid();
   p->state = USED;
   p->ticks_left = LAB2_TICK;
+  p->cow_copies = 0;
+  p->priority = PRIO_DEFAULT;
+  p->tickets = TICKETS_DEFAULT;
+  p->cpu_ticks = 0;
+  p->last_slice_ticks = 0;
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -159,10 +164,14 @@ freeproc(struct proc *p)
   if (p->trapframe)
     kfree((void *)p->trapframe);
   p->trapframe = 0;
-  if (p->pagetable)
-    proc_freepagetable(p->pagetable, p->sz);
-  p->pagetable = 0;
+  // unpublish the page table before freeing it, so lab5's page-table
+  // scan (cow_shared) never starts walking a table that is going away.
+  pagetable_t pt = p->pagetable;
+  __atomic_store_n(&p->pagetable, 0, __ATOMIC_RELEASE);
+  if (pt)
+    proc_freepagetable(pt, p->sz);
   p->sz = 0;
+  p->cow_copies = 0;
   p->pid = 0;
   p->name[0] = 0;
   p->chan = 0;
@@ -275,6 +284,10 @@ kfork(void)
     return -1;
   }
   np->sz = p->sz;
+
+  // lab4: static priority (and recorded tickets) are inherited.
+  np->priority = p->priority;
+  np->tickets = p->tickets;
 
   // copy saved user registers.
   *(np->trapframe) = *(p->trapframe);
@@ -432,6 +445,8 @@ scheduler(void)
   struct proc *p;
   struct cpu *c = mycpu();
 
+  int next = 0; // round-robin cursor within the chosen priority level
+
   c->proc = 0;
   for (;;) {
     // The most recent process to run may have had interrupts
@@ -442,12 +457,24 @@ scheduler(void)
     intr_on();
     intr_off();
 
-    int found = 0;
-    for (p = proc; p < &proc[NPROC]; p++) {
+    // lab4 policy 8: static priority, the highest runnable level wins;
+    // processes of the same level share the CPU round-robin with a
+    // LAB2_TICK time slice.
+    int top = highest_runnable_prio();
+    if (top < 0) {
+      // nothing to run; stop running on this core until an interrupt.
+      asm volatile("wfi");
+      continue;
+    }
+
+    for (int k = 0; k < NPROC; k++) {
+      int idx = (next + k) % NPROC;
+      p = &proc[idx];
       acquire(&p->lock);
-      if (p->state == RUNNABLE) {
-        if (p->ticks_left <= 0)
-          p->ticks_left = LAB2_TICK;
+      // re-check under p->lock: the lockless scan above is only a hint.
+      if (p->state == RUNNABLE && p->priority == top) {
+        p->ticks_left = LAB2_TICK; // fresh time slice per dispatch
+        p->last_slice_ticks = 0;   // schedstat: new continuous run
 
         // Switch to chosen process.  It is the process's job
         // to release its lock and then reacquire it
@@ -462,15 +489,41 @@ scheduler(void)
         // Process is done running for now.
         // It should have changed its p->state before coming back.
         c->proc = 0;
-        found = 1;
+        next = idx + 1;
+        release(&p->lock);
+        break; // re-evaluate the highest level before the next pick
       }
       release(&p->lock);
     }
-    if (found == 0) {
-      // nothing to run; stop running on this core until an interrupt.
-      asm volatile("wfi");
+  }
+}
+
+// lab4: highest priority among RUNNABLE processes, -1 if none.
+// Lockless hint (states may change right after); callers re-check
+// under p->lock before acting.
+int
+highest_runnable_prio(void)
+{
+  int top = -1;
+  for (struct proc *p = proc; p < &proc[NPROC]; p++) {
+    if (__atomic_load_n(&p->state, __ATOMIC_RELAXED) == RUNNABLE) {
+      int pr = __atomic_load_n(&p->priority, __ATOMIC_RELAXED);
+      if (pr > top)
+        top = pr;
     }
   }
+  return top;
+}
+
+// lab4: should the running process p give up the CPU at this timer tick?
+// Yes when its time slice is used up, or when a strictly higher priority
+// process is waiting (static-priority preemption).
+int
+sched_should_yield(struct proc *p)
+{
+  if (p->ticks_left <= 0)
+    return 1;
+  return highest_runnable_prio() > p->priority;
 }
 
 // Switch to scheduler.  Must hold only p->lock
@@ -699,7 +752,43 @@ procdump(void)
       state = states[p->state];
     else
       state = "???";
-    printk("%d %s %s", p->pid, state, p->name);
+    printk("%d %s %s prio=%d tickets=%d cpu=%d slice=%d", p->pid, state,
+           p->name, p->priority, p->tickets, p->cpu_ticks,
+           p->last_slice_ticks);
     printk("\n");
   }
+}
+
+// lab4 schedstat(pid, &cpu_ticks, &last_slice_ticks); pid -1 = self.
+// Reads the counters under p->lock, then copies out after releasing it.
+// Returns -1 if the target does not exist or has already exited.
+int
+kschedstat(int pid, uint64 ucpu, uint64 uslice)
+{
+  struct proc *me = myproc();
+  struct proc *p;
+  int cpu = 0, slice = 0, found = 0;
+
+  if (pid == -1)
+    pid = me->pid;
+  for (p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+    if (p->pid == pid && p->state != UNUSED && p->state != ZOMBIE) {
+      cpu = p->cpu_ticks;
+      slice = p->last_slice_ticks;
+      found = 1;
+    }
+    release(&p->lock);
+    if (found)
+      break;
+  }
+  if (!found)
+    return -1;
+  if (ucpu && copyout(me->pagetable, me->sz, ucpu, (char *)&cpu,
+                      sizeof(cpu)) < 0)
+    return -1;
+  if (uslice && copyout(me->pagetable, me->sz, uslice, (char *)&slice,
+                        sizeof(slice)) < 0)
+    return -1;
+  return 0;
 }

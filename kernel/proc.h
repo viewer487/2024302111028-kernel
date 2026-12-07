@@ -80,6 +80,16 @@ struct trapframe {
 
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
+// lab4 policy 8: static priority levels.
+#define NPRIO 4
+#define PRIO_DEFAULT 1
+#define TICKETS_DEFAULT ((int)(7 + COURSE_SID % 13))
+
+// setickets(n) -> priority:  n=1 -> 0, n=2 -> 1, n=3 -> 2, n>=4 -> 3.
+// (policy 8 has no tickets; the spec lets setickets only be recorded,
+// we also use it as the user interface for choosing a static level.)
+#define TICKETS2PRIO(n) ((n) >= NPRIO ? NPRIO - 1 : (n) - 1)
+
 // Per-process state
 struct proc {
   struct spinlock lock;
@@ -92,6 +102,14 @@ struct proc {
   int pid;              // Process ID
   int ticks_left;       // remaining ticks in current time slice
 
+  // lab4 (LAB4_POLICY_ID 8: 4-level static priority, bigger runs first).
+  // Written by the owning process / scheduler, read by schedstat and
+  // by other harts' scheduler scans (hint reads; confirmed under p->lock).
+  int priority;         // 0..NPRIO-1, inherited across fork, kept by exec
+  int tickets;          // setickets() value (recorded; also sets priority)
+  int cpu_ticks;        // timer ticks taken from user mode since creation
+  int last_slice_ticks; // ticks in the current/last dispatch
+
   // wait_lock must be held when using this:
   struct proc *parent; // Parent process
 
@@ -99,6 +117,7 @@ struct proc {
   uint64 kstack;               // Virtual address of kernel stack
   uint64 sz;                   // Size of process memory (bytes)
   pagetable_t pagetable;       // User page table
+  int cow_copies;              // COW fault copies done (lab5 budget)
   struct trapframe *trapframe; // data page for trampoline.S
   struct context context;      // swtch() here to run process
   struct file *ofile[NOFILE];  // Open files

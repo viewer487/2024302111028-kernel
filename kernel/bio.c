@@ -22,6 +22,13 @@
 #include "fs.h"
 #include "buf.h"
 
+// lab6: replacement policy 0 = LRU.
+// The list below is kept in recency order (brelse moves a buffer to
+// the head), and bget recycles from the tail.
+#if LAB6_REPLACE_POLICY != 0
+#error "bio.c only implements LAB6_REPLACE_POLICY 0 (LRU)"
+#endif
+
 struct {
   struct spinlock lock;
   struct buf buf[NBUF];
@@ -61,30 +68,41 @@ bget(uint dev, uint blockno)
 
   acquire(&bcache.lock);
 
-  // Is the block already cached?
-  for (b = bcache.head.next; b != &bcache.head; b = b->next) {
-    if (b->dev == dev && b->blockno == blockno) {
-      b->refcnt++;
-      release(&bcache.lock);
-      acquiresleep(&b->lock);
-      return b;
+  for (;;) {
+    // Is the block already cached?
+    for (b = bcache.head.next; b != &bcache.head; b = b->next) {
+      if (b->dev == dev && b->blockno == blockno) {
+        b->refcnt++;
+        release(&bcache.lock);
+        acquiresleep(&b->lock);
+        return b;
+      }
     }
-  }
 
-  // Not cached.
-  // Recycle the least recently used (LRU) unused buffer.
-  for (b = bcache.head.prev; b != &bcache.head; b = b->prev) {
-    if (b->refcnt == 0) {
-      b->dev = dev;
-      b->blockno = blockno;
-      b->valid = 0;
-      b->refcnt = 1;
-      release(&bcache.lock);
-      acquiresleep(&b->lock);
-      return b;
+    // Not cached.
+    // Recycle the least recently used (LRU) unused buffer.
+    for (b = bcache.head.prev; b != &bcache.head; b = b->prev) {
+      if (b->refcnt == 0) {
+        b->dev = dev;
+        b->blockno = blockno;
+        b->valid = 0;
+        b->refcnt = 1;
+        release(&bcache.lock);
+        acquiresleep(&b->lock);
+        return b;
+      }
     }
+
+    // With only NBUF slots every buffer may be momentarily in use
+    // (held or pinned by the log).  Wait for one to be released
+    // instead of panicking.
+    if (myproc() == 0)
+      panic("bget: no buffers");
+    sleep_prepare(&bcache);
+    release(&bcache.lock);
+    sleep();
+    acquire(&bcache.lock);
   }
-  panic("bget: no buffers");
 }
 
 // Return a locked buf with the contents of the indicated block.
@@ -131,6 +149,7 @@ brelse(struct buf *b)
     b->prev = &bcache.head;
     bcache.head.next->prev = b;
     bcache.head.next = b;
+    wakeup(&bcache); // a buffer became free for bget()
   }
 
   release(&bcache.lock);
@@ -149,5 +168,7 @@ bunpin(struct buf *b)
 {
   acquire(&bcache.lock);
   b->refcnt--;
+  if (b->refcnt == 0)
+    wakeup(&bcache);
   release(&bcache.lock);
 }

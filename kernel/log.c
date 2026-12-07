@@ -48,6 +48,17 @@ struct log {
 };
 struct log log;
 
+// Every logged block stays pinned in the buffer cache until commit, so a
+// transaction may not pin more blocks than the cache can hold.  Keep two
+// slots free: commit needs one extra buffer at a time for log/home copies,
+// and other processes need some room for plain reads.
+#define LOG_PIN_LIMIT (NBUF - 2)
+#define LOG_SPACE (LOGBLOCKS < LOG_PIN_LIMIT ? LOGBLOCKS : LOG_PIN_LIMIT)
+
+#if LOG_SPACE < MAXOPBLOCKS
+#error "NBUF/LOGBLOCKS too small for one MAXOPBLOCKS transaction"
+#endif
+
 static void recover_from_log(void);
 static void commit();
 
@@ -135,8 +146,9 @@ begin_op(void)
       release(&log.lock);
       sleep();
       acquire(&log.lock);
-    } else if (log.lh.n + (log.outstanding + 1) * MAXOPBLOCKS > LOGBLOCKS) {
-      // this op might exhaust log space; wait for commit.
+    } else if (log.lh.n + (log.outstanding + 1) * MAXOPBLOCKS > LOG_SPACE) {
+      // this op might exhaust log space (or pin too many cache
+      // buffers); wait for commit.
       sleep_prepare(&log);
       release(&log.lock);
       sleep();
@@ -226,7 +238,7 @@ log_write(struct buf *b)
   int i;
 
   acquire(&log.lock);
-  if (log.lh.n >= LOGBLOCKS)
+  if (log.lh.n >= LOG_SPACE)
     panic("too big a transaction");
   if (log.outstanding < 1)
     panic("log_write outside of trans");

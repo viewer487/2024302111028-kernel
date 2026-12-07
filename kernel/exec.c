@@ -84,15 +84,17 @@ kexec(char *path, char **argv)
   uint64 oldsz = p->sz;
 
   // Allocate some pages at the next page boundary.
-  // Make the first inaccessible as a stack guard.
+  // Make the first LAB3_GUARD_PAGES inaccessible as a stack guard.
   // Use the rest as the user stack.
   sz = PGROUNDUP(sz);
   uint64 sz1;
-  if ((sz1 = uvmalloc(pagetable, sz, sz + (USERSTACK + 1) * PGSIZE, PTE_W)) ==
-      0)
+  if ((sz1 = uvmalloc(pagetable, sz,
+                      sz + (USERSTACK + LAB3_GUARD_PAGES) * PGSIZE, PTE_W)) == 0)
     goto bad;
   sz = sz1;
-  uvmclear(pagetable, sz - (USERSTACK + 1) * PGSIZE);
+  for (int g = 0; g < LAB3_GUARD_PAGES; g++)
+    uvmclear(pagetable,
+             sz - (USERSTACK + LAB3_GUARD_PAGES - g) * PGSIZE);
   sp = sz;
   stackbase = sp - USERSTACK * PGSIZE;
 
@@ -131,8 +133,9 @@ kexec(char *path, char **argv)
 
   // Commit to the user image.
   oldpagetable = p->pagetable;
-  p->pagetable = pagetable;
+  __atomic_store_n(&p->pagetable, pagetable, __ATOMIC_RELEASE);
   p->sz = sz;
+  p->cow_copies = 0; // fresh image, fresh lab5 COW budget
   p->trapframe->epc = elf.entry; // initial program counter = ulib.c:start()
   p->trapframe->sp = sp;         // initial stack pointer
   proc_freepagetable(oldpagetable, oldsz);
